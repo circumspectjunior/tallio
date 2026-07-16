@@ -43,6 +43,9 @@ logs/
 # Vercel (in case)
 .vercel
 
+# Subagent-driven-development scratch state
+.superpowers/
+
 # TypeScript
 *.tsbuildinfo
 next-env.d.ts
