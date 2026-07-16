@@ -52,9 +52,14 @@ Build MVP items 1-9 from `plan.md`'s build order, fully working locally:
 
 ## Project structure
 
+Next.js's App Router requires `app/` to live at the project root — it can't
+be nested inside a subfolder without breaking routing. Within that
+constraint, server-side/data code is grouped under `backend/` and shared UI
+lives under `frontend/`:
+
 ```
 tallio/
-  app/                      -- Next.js App Router routes
+  app/                      -- Next.js App Router routes (must stay at root)
     (auth)/                 -- sign up / log in
     (dashboard)/            -- authenticated app shell
       customers/
@@ -64,12 +69,18 @@ tallio/
     api/
       pdf/quote/[id]/       -- route handler: generate+return quote PDF
       pdf/invoice/[id]/     -- route handler: generate+return invoice PDF
-  lib/
-    supabase/               -- client/server Supabase helpers
-    vat/                    -- VAT calculation + Malta compliance logic
-    pdf/                    -- react-pdf templates (quote, invoice)
-  supabase/
-    migrations/             -- SQL schema + RLS policies
+  frontend/
+    components/             -- shared UI components (e.g. QuoteItemsEditor)
+  backend/
+    lib/
+      actions/               -- Next.js Server Actions (business, customers,
+                                 quotes, invoices, payments)
+      supabase/               -- client/server Supabase helpers
+      vat/                    -- VAT calculation + Malta compliance logic
+      pdf/                    -- react-pdf templates (quote, invoice)
+    supabase/
+      migrations/             -- SQL schema + RLS policies
+                                 (CLI invoked with `--workdir backend`)
   tests/
     vat.test.ts
     invoice-numbering.test.ts
