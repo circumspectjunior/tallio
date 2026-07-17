@@ -14,14 +14,16 @@ dist/
 
 # Environment variables
 .env
+.env.local
+.env.test
 .env*.local
 .env.development
 .env.production
 
-# Supabase local dev
-supabase/.branches
-supabase/.temp
-supabase/.env
+# Supabase local dev (backend/supabase/ is the actual location)
+**/supabase/.branches
+**/supabase/.temp
+**/supabase/.env
 
 # Testing
 coverage/
