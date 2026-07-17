@@ -98,6 +98,18 @@ grant select, insert, update, delete on
   businesses, customers, quotes, quote_items, invoices, invoice_items, payments
   to authenticated, service_role;
 
+-- Invoices must only ever be created through create_invoice() (below), which
+-- atomically claims the next sequence_number and cross-checks customer_id /
+-- quote_id against business_id. A direct INSERT via PostgREST would bypass
+-- all of that: is_business_owner(business_id) on its own says nothing about
+-- whether customer_id/quote_id belong to that business, or whether
+-- sequence_number was actually issued by the counter, so a caller could
+-- otherwise attach a foreign tenant's customer/quote to their own invoice,
+-- or pick an arbitrary sequence_number out from under the counter. Revoking
+-- INSERT here forces every insert through the SECURITY DEFINER RPC, which
+-- runs with the table owner's privileges and doesn't need this grant.
+revoke insert on invoices from authenticated, service_role;
+
 -- RLS
 alter table businesses enable row level security;
 alter table customers enable row level security;
@@ -115,6 +127,7 @@ returns boolean language sql stable as $$
   );
 $$;
 
+revoke execute on function is_business_owner(uuid) from public;
 grant execute on function is_business_owner(uuid) to authenticated, service_role;
 
 create policy businesses_select on businesses for select using (owner_id = auth.uid());
@@ -127,12 +140,65 @@ create policy customers_all on customers for all
 create policy quotes_all on quotes for all
   using (is_business_owner(business_id)) with check (is_business_owner(business_id));
 
+-- is_business_owner(business_id) only proves the caller owns the business
+-- the quote is filed under; it says nothing about whether customer_id
+-- belongs to that same business. Without this, a caller could insert (or
+-- update) a quote under their own business that references another
+-- tenant's customer_id directly -- quotes have no RPC gate like invoices
+-- do, so this has to be enforced here rather than in a SECURITY DEFINER
+-- function. Runs as invoker: the subquery is naturally scoped to rows the
+-- caller can see, but the point of the check is the stored business_id
+-- match, not read visibility, so that's fine either way.
+create function quotes_validate_customer_business()
+returns trigger language plpgsql as $$
+begin
+  if not exists (
+    select 1 from customers c where c.id = new.customer_id and c.business_id = new.business_id
+  ) then
+    raise exception 'customer % does not belong to business %', new.customer_id, new.business_id;
+  end if;
+  return new;
+end;
+$$;
+
+create trigger quotes_customer_business_check
+  before insert or update on quotes
+  for each row execute function quotes_validate_customer_business();
+
 create policy quote_items_all on quote_items for all
   using (is_business_owner((select business_id from quotes where id = quote_id)))
   with check (is_business_owner((select business_id from quotes where id = quote_id)));
 
 create policy invoices_all on invoices for all
   using (is_business_owner(business_id)) with check (is_business_owner(business_id));
+
+-- INSERT is closed off entirely (see the revoke above); this trigger closes
+-- the matching UPDATE-side hole. Without it, a caller who legitimately owns
+-- an invoice could still directly UPDATE its customer_id/quote_id to a
+-- foreign tenant's row, or its sequence_number/cached totals to anything,
+-- since invoices_all's WITH CHECK only re-validates business_id ownership.
+-- These columns are meant to be fixed at creation time by create_invoice();
+-- status/notation/dates remain freely updatable directly.
+create function invoices_prevent_identity_field_changes()
+returns trigger language plpgsql as $$
+begin
+  if new.business_id is distinct from old.business_id
+    or new.customer_id is distinct from old.customer_id
+    or new.quote_id is distinct from old.quote_id
+    or new.sequence_number is distinct from old.sequence_number
+    or new.taxable_amount is distinct from old.taxable_amount
+    or new.vat_amount is distinct from old.vat_amount
+    or new.total_amount is distinct from old.total_amount
+  then
+    raise exception 'invoices.business_id/customer_id/quote_id/sequence_number/amounts cannot be changed after creation; create a new invoice via create_invoice() instead';
+  end if;
+  return new;
+end;
+$$;
+
+create trigger invoices_immutable_identity_fields
+  before update on invoices
+  for each row execute function invoices_prevent_identity_field_changes();
 
 create policy invoice_items_all on invoice_items for all
   using (is_business_owner((select business_id from invoices where id = invoice_id)))
@@ -144,6 +210,18 @@ create policy payments_all on payments for all
 
 -- Atomic invoice creation: assigns the next sequence number and inserts the
 -- invoice + items in one transaction, so a failure never burns a number.
+--
+-- SECURITY DEFINER: this is the *only* path allowed to INSERT into invoices
+-- (direct INSERT is revoked above), so it has to run with the table owner's
+-- privileges rather than the caller's. That also means RLS no longer
+-- filters the `businesses` UPDATE below for us the way it would for an
+-- invoker-rights function -- the table owner isn't subject to its own RLS
+-- policies. Hence the explicit `owner_id = auth.uid()` check up front: it's
+-- doing the ownership job RLS would otherwise have done implicitly.
+-- `search_path` is pinned for the standard SECURITY DEFINER hardening
+-- reason: without it, a caller able to create objects earlier in their
+-- search_path could shadow an unqualified reference and run code with this
+-- function's elevated privileges.
 create or replace function create_invoice(
   p_business_id uuid,
   p_customer_id uuid,
@@ -154,6 +232,8 @@ create or replace function create_invoice(
   p_items jsonb
 ) returns invoices
 language plpgsql
+security definer
+set search_path = public, pg_temp
 as $$
 declare
   v_number integer;
@@ -162,6 +242,10 @@ declare
   v_vat numeric := 0;
   v_item jsonb;
 begin
+  if not exists (select 1 from businesses where id = p_business_id and owner_id = auth.uid()) then
+    raise exception 'business % not found or not owned by caller', p_business_id;
+  end if;
+
   -- Guard against attaching a customer/quote from a different business to
   -- this invoice. business_id ownership alone isn't enough: without this,
   -- a caller who legitimately owns p_business_id could still pass a
@@ -195,6 +279,14 @@ begin
   values (p_business_id, p_customer_id, p_quote_id, v_number, 'unpaid', p_issue_date, p_supply_date, v_taxable, v_vat, v_taxable + v_vat, p_notation)
   returning * into v_invoice;
 
+  -- Known gap (not closed here): invoice_items can still be inserted/
+  -- updated directly by the owning business independent of this function,
+  -- which can desync invoices.taxable_amount/vat_amount/total_amount from
+  -- the actual line items. Those cached totals are themselves protected
+  -- from direct tampering by invoices_immutable_identity_fields, but that
+  -- only stops the totals from drifting *from what create_invoice wrote* --
+  -- it doesn't stop the line items underneath from drifting away from the
+  -- totals. Acceptable for this MVP; revisit if invoice editing ships.
   insert into invoice_items (invoice_id, description, quantity, unit_price, vat_rate)
   select v_invoice.id, item->>'description', (item->>'quantity')::numeric, (item->>'unit_price')::numeric, (item->>'vat_rate')::numeric
   from jsonb_array_elements(p_items) as item;
@@ -203,6 +295,7 @@ begin
 end;
 $$;
 
+revoke execute on function create_invoice(uuid, uuid, uuid, date, date, text, jsonb) from public;
 grant execute on function create_invoice(uuid, uuid, uuid, date, date, text, jsonb) to authenticated, service_role;
 
 -- Storage buckets for quote photos and generated PDFs
