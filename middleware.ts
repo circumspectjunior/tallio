@@ -24,7 +24,17 @@ export async function middleware(request: NextRequest) {
         },
         setAll(cookiesToSet) {
           cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
-          response = NextResponse.next({ request: { headers: requestHeaders } });
+          // Re-derive the headers copy from request.headers *after* the
+          // cookie mutation above, not from the outer requestHeaders
+          // snapshot -- request.cookies.set() rewrites request's own Cookie
+          // header, and if we reused the stale pre-refresh snapshot here,
+          // this request's own downstream Server Component reads (cookies()
+          // / headers() in the layout, etc.) would still see the old,
+          // pre-refresh session for the remainder of this request/response
+          // cycle, even though the browser's next request would be fine.
+          const refreshedHeaders = new Headers(request.headers);
+          refreshedHeaders.set("x-pathname", request.nextUrl.pathname);
+          response = NextResponse.next({ request: { headers: refreshedHeaders } });
           cookiesToSet.forEach(({ name, value, options }) =>
             response.cookies.set(name, value, options)
           );
