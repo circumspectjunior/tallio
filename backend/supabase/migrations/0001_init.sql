@@ -1,0 +1,212 @@
+-- Businesses (one per auth user for this MVP)
+create table businesses (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references auth.users(id) on delete cascade default auth.uid(),
+  name text not null,
+  vat_article text not null check (vat_article in ('10', '11', '12')),
+  vat_number text,
+  address text not null default '',
+  phone text not null default '',
+  next_invoice_number integer not null default 1,
+  created_at timestamptz not null default now()
+);
+create unique index businesses_owner_id_idx on businesses(owner_id);
+
+create table customers (
+  id uuid primary key default gen_random_uuid(),
+  business_id uuid not null references businesses(id) on delete cascade,
+  name text not null,
+  phone text not null default '',
+  email text,
+  address text not null default '',
+  vat_number text,
+  is_vat_registered boolean not null default false,
+  created_at timestamptz not null default now()
+);
+create index customers_business_id_idx on customers(business_id);
+
+create table quotes (
+  id uuid primary key default gen_random_uuid(),
+  business_id uuid not null references businesses(id) on delete cascade,
+  customer_id uuid not null references customers(id) on delete restrict,
+  status text not null default 'draft' check (status in ('draft', 'sent', 'accepted', 'declined', 'expired')),
+  issue_date date not null default current_date,
+  notes text not null default '',
+  photo_url text,
+  total_excl_vat numeric(12,2) not null default 0,
+  total_incl_vat numeric(12,2) not null default 0,
+  created_at timestamptz not null default now()
+);
+create index quotes_business_id_idx on quotes(business_id);
+
+create table quote_items (
+  id uuid primary key default gen_random_uuid(),
+  quote_id uuid not null references quotes(id) on delete cascade,
+  description text not null,
+  quantity numeric(12,2) not null,
+  unit_price numeric(12,2) not null,
+  vat_rate numeric(5,2) not null check (vat_rate in (18, 12, 7, 5, 0))
+);
+create index quote_items_quote_id_idx on quote_items(quote_id);
+
+create table invoices (
+  id uuid primary key default gen_random_uuid(),
+  business_id uuid not null references businesses(id) on delete cascade,
+  customer_id uuid not null references customers(id) on delete restrict,
+  quote_id uuid references quotes(id) on delete set null,
+  sequence_number integer not null,
+  status text not null default 'unpaid' check (status in ('unpaid', 'paid', 'overdue', 'cancelled')),
+  issue_date date not null default current_date,
+  supply_date date,
+  taxable_amount numeric(12,2) not null default 0,
+  vat_amount numeric(12,2) not null default 0,
+  total_amount numeric(12,2) not null default 0,
+  notation text not null default 'none' check (notation in ('none', 'cash_accounting', 'self_billing', 'reverse_charge', 'triangulation')),
+  created_at timestamptz not null default now()
+);
+create unique index invoices_business_sequence_idx on invoices(business_id, sequence_number);
+
+create table invoice_items (
+  id uuid primary key default gen_random_uuid(),
+  invoice_id uuid not null references invoices(id) on delete cascade,
+  description text not null,
+  quantity numeric(12,2) not null,
+  unit_price numeric(12,2) not null,
+  vat_rate numeric(5,2) not null check (vat_rate in (18, 12, 7, 5, 0))
+);
+create index invoice_items_invoice_id_idx on invoice_items(invoice_id);
+
+create table payments (
+  id uuid primary key default gen_random_uuid(),
+  invoice_id uuid not null references invoices(id) on delete cascade,
+  amount numeric(12,2) not null,
+  method text not null check (method in ('bank_transfer', 'card', 'cash')),
+  paid_date date not null default current_date,
+  reference text
+);
+create index payments_invoice_id_idx on payments(invoice_id);
+
+-- Table-level grants. RLS policies (below) only ever narrow access that the
+-- underlying GRANT already allows -- Postgres checks table privileges before
+-- RLS is even evaluated, so without these grants every query from
+-- `authenticated`/`service_role` fails with "permission denied" regardless
+-- of policy logic. `anon` is intentionally left out: every table here is
+-- scoped to a business owner, so unauthenticated access should never be
+-- possible, not just filtered down to zero rows by RLS.
+grant usage on schema public to authenticated, service_role;
+grant select, insert, update, delete on
+  businesses, customers, quotes, quote_items, invoices, invoice_items, payments
+  to authenticated, service_role;
+
+-- RLS
+alter table businesses enable row level security;
+alter table customers enable row level security;
+alter table quotes enable row level security;
+alter table quote_items enable row level security;
+alter table invoices enable row level security;
+alter table invoice_items enable row level security;
+alter table payments enable row level security;
+
+create function is_business_owner(p_business_id uuid)
+returns boolean language sql stable as $$
+  select exists (
+    select 1 from businesses b
+    where b.id = p_business_id and b.owner_id = auth.uid()
+  );
+$$;
+
+grant execute on function is_business_owner(uuid) to authenticated, service_role;
+
+create policy businesses_select on businesses for select using (owner_id = auth.uid());
+create policy businesses_insert on businesses for insert with check (owner_id = auth.uid());
+create policy businesses_update on businesses for update using (owner_id = auth.uid());
+
+create policy customers_all on customers for all
+  using (is_business_owner(business_id)) with check (is_business_owner(business_id));
+
+create policy quotes_all on quotes for all
+  using (is_business_owner(business_id)) with check (is_business_owner(business_id));
+
+create policy quote_items_all on quote_items for all
+  using (is_business_owner((select business_id from quotes where id = quote_id)))
+  with check (is_business_owner((select business_id from quotes where id = quote_id)));
+
+create policy invoices_all on invoices for all
+  using (is_business_owner(business_id)) with check (is_business_owner(business_id));
+
+create policy invoice_items_all on invoice_items for all
+  using (is_business_owner((select business_id from invoices where id = invoice_id)))
+  with check (is_business_owner((select business_id from invoices where id = invoice_id)));
+
+create policy payments_all on payments for all
+  using (is_business_owner((select business_id from invoices where id = invoice_id)))
+  with check (is_business_owner((select business_id from invoices where id = invoice_id)));
+
+-- Atomic invoice creation: assigns the next sequence number and inserts the
+-- invoice + items in one transaction, so a failure never burns a number.
+create or replace function create_invoice(
+  p_business_id uuid,
+  p_customer_id uuid,
+  p_quote_id uuid,
+  p_issue_date date,
+  p_supply_date date,
+  p_notation text,
+  p_items jsonb
+) returns invoices
+language plpgsql
+as $$
+declare
+  v_number integer;
+  v_invoice invoices;
+  v_taxable numeric := 0;
+  v_vat numeric := 0;
+  v_item jsonb;
+begin
+  -- Guard against attaching a customer/quote from a different business to
+  -- this invoice. business_id ownership alone isn't enough: without this,
+  -- a caller who legitimately owns p_business_id could still pass a
+  -- customer_id/quote_id belonging to someone else's business, producing an
+  -- invoice with a cross-tenant reference (and acting as an existence
+  -- oracle for other tenants' row ids). Checked before the sequence number
+  -- is claimed so a bad reference never burns a number.
+  if not exists (select 1 from customers where id = p_customer_id and business_id = p_business_id) then
+    raise exception 'customer % does not belong to business %', p_customer_id, p_business_id;
+  end if;
+
+  if p_quote_id is not null and not exists (select 1 from quotes where id = p_quote_id and business_id = p_business_id) then
+    raise exception 'quote % does not belong to business %', p_quote_id, p_business_id;
+  end if;
+
+  update businesses
+    set next_invoice_number = next_invoice_number + 1
+    where id = p_business_id
+    returning next_invoice_number - 1 into v_number;
+
+  if v_number is null then
+    raise exception 'business % not found or not owned by caller', p_business_id;
+  end if;
+
+  for v_item in select * from jsonb_array_elements(p_items) loop
+    v_taxable := v_taxable + (v_item->>'quantity')::numeric * (v_item->>'unit_price')::numeric;
+    v_vat := v_vat + (v_item->>'quantity')::numeric * (v_item->>'unit_price')::numeric * (v_item->>'vat_rate')::numeric / 100;
+  end loop;
+
+  insert into invoices (business_id, customer_id, quote_id, sequence_number, status, issue_date, supply_date, taxable_amount, vat_amount, total_amount, notation)
+  values (p_business_id, p_customer_id, p_quote_id, v_number, 'unpaid', p_issue_date, p_supply_date, v_taxable, v_vat, v_taxable + v_vat, p_notation)
+  returning * into v_invoice;
+
+  insert into invoice_items (invoice_id, description, quantity, unit_price, vat_rate)
+  select v_invoice.id, item->>'description', (item->>'quantity')::numeric, (item->>'unit_price')::numeric, (item->>'vat_rate')::numeric
+  from jsonb_array_elements(p_items) as item;
+
+  return v_invoice;
+end;
+$$;
+
+grant execute on function create_invoice(uuid, uuid, uuid, date, date, text, jsonb) to authenticated, service_role;
+
+-- Storage buckets for quote photos and generated PDFs
+insert into storage.buckets (id, name, public) values ('quote-photos', 'quote-photos', true)
+  on conflict (id) do nothing;
+insert into storage.buckets (id, name, public) values ('documents', 'documents', true)
+  on conflict (id) do nothing;
