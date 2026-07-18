@@ -1,6 +1,7 @@
 import { createClient } from "@/backend/lib/supabase/server";
 import { createAdminClient } from "@/backend/lib/supabase/admin";
 import { renderQuotePdfBuffer } from "./render-quote";
+import { renderInvoicePdfBuffer } from "./render-invoice";
 
 // Renders the quote PDF and uploads it to the public `documents` storage
 // bucket so customers can open the link from WhatsApp without a Tallio
@@ -38,6 +39,30 @@ export async function publishQuotePdf(quoteId: string): Promise<string | null> {
     upsert: true,
   });
   if (error) throw new Error(`Failed to publish quote PDF: ${error.message}`);
+
+  return admin.storage.from("documents").getPublicUrl(path).data.publicUrl;
+}
+
+// Invoice counterpart of publishQuotePdf, built now (Task 10) even though no
+// invoice WhatsApp-send page exists yet in this 12-task plan -- the goal is
+// to have the public-delivery path ready by the same pattern from day one
+// instead of retrofitting it later the way the quote flow needed to
+// (defd455). Same authorization model: renders through the session-scoped
+// client first (RLS gates who can trigger publication of a given invoice),
+// then uploads via the service-role client, which storage.objects policy
+// requires. Path is `invoices/{invoiceId}.pdf`, matching `quotes/{id}.pdf`.
+export async function publishInvoicePdf(invoiceId: string): Promise<string | null> {
+  const supabase = await createClient();
+  const buffer = await renderInvoicePdfBuffer(supabase, invoiceId);
+  if (!buffer) return null;
+
+  const admin = createAdminClient();
+  const path = `invoices/${invoiceId}.pdf`;
+  const { error } = await admin.storage.from("documents").upload(path, buffer, {
+    contentType: "application/pdf",
+    upsert: true,
+  });
+  if (error) throw new Error(`Failed to publish invoice PDF: ${error.message}`);
 
   return admin.storage.from("documents").getPublicUrl(path).data.publicUrl;
 }
