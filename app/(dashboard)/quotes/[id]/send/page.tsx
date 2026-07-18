@@ -1,4 +1,5 @@
 import { getQuote } from "@/backend/lib/actions/quotes";
+import { publishQuotePdf } from "@/backend/lib/pdf/publish";
 import { notFound } from "next/navigation";
 
 function toWhatsAppPhone(phone: string): string {
@@ -10,7 +11,11 @@ export default async function SendQuotePage({ params }: { params: Promise<{ id: 
   const quote = await getQuote(id);
   if (!quote) notFound();
 
-  const pdfUrl = `${process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"}/api/pdf/quote/${id}`;
+  // Publish (or refresh) the PDF in public Supabase Storage and link to that:
+  // the customer opening this from WhatsApp has no Tallio session, so the
+  // authenticated /api/pdf/quote/:id route would be unreachable for them.
+  const pdfUrl = await publishQuotePdf(id);
+  if (!pdfUrl) notFound();
   const message = `Hi ${quote.customers.name}, here's your quote for €${quote.total_incl_vat}: ${pdfUrl}`;
   const waLink = `https://wa.me/${toWhatsAppPhone(quote.customers.phone)}?text=${encodeURIComponent(message)}`;
 
