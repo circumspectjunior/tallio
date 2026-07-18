@@ -18,6 +18,14 @@ import { renderQuotePdfBuffer } from "./render-quote";
 //
 // Upsert on every call keeps the stored PDF fresh: the send page republishes
 // each time it renders, so the URL never serves a stale document.
+//
+// Note on timing: this runs on every render of /quotes/[id]/send -- i.e.
+// merely *visiting* the send preview publishes the PDF publicly, even if the
+// owner never taps "Open in WhatsApp". That is intentional for this MVP
+// (gating on the click would need a client component + server action for
+// little gain); do not mistake it for "publish happens only when actually
+// sent". Exposure is still limited to quotes the visiting user owns (RLS
+// gates the render step above).
 export async function publishQuotePdf(quoteId: string): Promise<string | null> {
   const supabase = await createClient();
   const buffer = await renderQuotePdfBuffer(supabase, quoteId);
