@@ -87,13 +87,22 @@ duplicate of git history — short, concrete notes on what changed and why.
   `sequence_number`/amount fields post-insert, while still allowing
   `status` updates for payment recording) — not a bug fix, but the same
   defense-in-depth reasoning as the above.
-- Self-review flag (not fixed, documented as a known limitation): the
-  dashboard's "paid this month" total filters by `invoices.issue_date`,
-  not by when a payment was actually recorded (`payments.paid_date`). An
-  invoice issued in one month but paid in the next won't appear in either
-  month's "paid this month" figure. For this MVP's actual usage pattern
-  (solo operator, invoice paid at or shortly after issuance) this rarely
-  matters in practice, but a true "cash received this month" metric would
-  need to aggregate off `payments.paid_date` instead. Flagging for a
-  future pass rather than fixing now, consistent with how the Task 11
-  payment-race-condition edge case was handled.
+- **Fixed during review** (originally flagged as a "known limitation,"
+  then corrected same-day after reviewer pushback — see below for why the
+  original call was wrong): the dashboard's "paid this month" total
+  originally filtered `invoices` by `issue_date >= startOfMonth` AND
+  `status = 'paid'`. That meant an invoice issued in one month but paid in
+  a later month never appeared in *any* month's "paid this month" figure,
+  ever — not a rare edge case, just a wrong metric definition, since
+  `plan.md` promises "simple totals" as the dashboard's core value and
+  this is the last screen a business owner sees. Changed to sum
+  `payments.amount` filtered by `payments.paid_date >= startOfMonth`
+  instead — i.e. actual cash collected this month, independent of when
+  the underlying invoice was issued. `payments_all`'s RLS policy
+  (`is_business_owner(invoices.business_id)` via `invoice_id`) already
+  scopes this correctly with no extra join needed. Verified both
+  directions with a scripted browser test: an invoice backdated to last
+  month but paid today now correctly appears in this month's total, and a
+  payment backdated to last month's date on an invoice issued today
+  correctly does *not* appear — confirming the tile now tracks payment
+  date, not invoice status or issuance date, in either direction.
