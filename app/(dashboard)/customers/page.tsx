@@ -1,7 +1,11 @@
 import Link from "next/link";
 import { listCustomers, deleteCustomer } from "@/backend/lib/actions/customers";
 
-export default async function CustomersPage() {
+export default async function CustomersPage({
+  searchParams,
+}: {
+  searchParams?: { error?: string };
+}) {
   const customers = await listCustomers();
 
   return (
@@ -12,6 +16,11 @@ export default async function CustomersPage() {
           Add customer
         </Link>
       </div>
+      {searchParams?.error && (
+        <p className="mb-4 rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700">
+          {searchParams.error}
+        </p>
+      )}
       <table className="w-full border-collapse text-left">
         <thead>
           <tr className="border-b">

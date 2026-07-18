@@ -2,7 +2,13 @@ import { createClient } from "@/backend/lib/supabase/server";
 import { submitUpdateCustomer } from "@/backend/lib/actions/customers";
 import { notFound } from "next/navigation";
 
-export default async function EditCustomerPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function EditCustomerPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams?: { error?: string };
+}) {
   const { id } = await params;
   const supabase = await createClient();
   const { data: customer } = await supabase.from("customers").select("*").eq("id", id).single();
@@ -13,6 +19,11 @@ export default async function EditCustomerPage({ params }: { params: Promise<{ i
   return (
     <main className="max-w-md">
       <h1 className="mb-6 text-2xl font-semibold">Edit customer</h1>
+      {searchParams?.error && (
+        <p className="mb-4 rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700">
+          {searchParams.error}
+        </p>
+      )}
       <form action={updateWithId} className="space-y-4">
         <input name="name" required defaultValue={customer.name} className="w-full rounded border px-3 py-2" />
         <input name="phone" defaultValue={customer.phone} className="w-full rounded border px-3 py-2" />
