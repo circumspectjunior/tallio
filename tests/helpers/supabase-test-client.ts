@@ -7,7 +7,7 @@ const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
 
 export const adminClient = createClient(url, serviceKey);
 
-export async function createTestBusiness() {
+export async function createTestBusiness(businessOverrides?: Record<string, unknown>) {
   const email = `test-${randomUUID()}@example.com`;
   const password = "test-password-123";
 
@@ -23,9 +23,16 @@ export async function createTestBusiness() {
   const { error: signInError } = await userClient.auth.signInWithPassword({ email, password });
   if (signInError) throw signInError;
 
+  // Article 10 (standard-rated, VAT-registered) by default; pass e.g.
+  // { vat_article: "11" } to get an exempt test business instead.
   const { data: business, error: businessError } = await userClient
     .from("businesses")
-    .insert({ name: `Test Biz ${userId.slice(0, 8)}`, vat_article: "10", vat_number: "MT12345678" })
+    .insert({
+      name: `Test Biz ${userId.slice(0, 8)}`,
+      vat_article: "10",
+      vat_number: "MT12345678",
+      ...businessOverrides,
+    })
     .select()
     .single();
   if (businessError) throw businessError;

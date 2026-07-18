@@ -173,4 +173,98 @@ describe("sequential invoice numbering", () => {
     expect(third.error).toBeNull();
     expect(third.data.sequence_number).toBe(2);
   });
+
+  // Task 10 review finding: create_invoice computed vat_amount/total_amount
+  // from each line's raw vat_rate with zero regard for the business's
+  // vat_article or the invoice's notation -- unlike calculateDocumentTotals
+  // (backend/lib/vat/calculate.ts), which zeroes VAT for Article 11.
+  // Reachable via the normal UI, not just adversarially: QuoteItemsEditor
+  // defaults every line to vat_rate: 18 regardless of vat_article, and
+  // convertQuoteToInvoice passes quote_items' raw (un-zeroed) vat_rate
+  // straight through to create_invoice. So an Article 11 business gets a
+  // correctly-zeroed quote (createQuote does call calculateDocumentTotals
+  // with vat_article) but, before this fix, a VAT-inflated invoice
+  // total_amount/vat_amount silently stored in the DB underneath a PDF that
+  // only *displayed* the correct figure via a compensating fallback.
+  it("zeroes VAT on the invoice for an Article 11 (exempt) business, even with nonzero-rate line items", async () => {
+    const biz = await createTestBusiness({ vat_article: "11", vat_number: null });
+    const { data: customer } = await biz.userClient
+      .from("customers")
+      .insert({ business_id: biz.business.id, name: "Article 11 Customer" })
+      .select()
+      .single();
+
+    // Mirrors QuoteItemsEditor's real default (vat_rate: 18) -- the point is
+    // that even though nothing in the UI stops an Article 11 business from
+    // leaving the default nonzero rate on a line item, the invoice must
+    // still come out VAT-free.
+    const { data: invoice, error } = await biz.userClient.rpc("create_invoice", {
+      p_business_id: biz.business.id,
+      p_customer_id: customer!.id,
+      p_quote_id: null,
+      p_issue_date: new Date().toISOString().slice(0, 10),
+      p_supply_date: null,
+      p_notation: "none",
+      p_items: [
+        { description: "Labour", quantity: 2, unit_price: 100, vat_rate: 18 },
+        { description: "Materials", quantity: 1, unit_price: 50, vat_rate: 5 },
+      ],
+    });
+    expect(error).toBeNull();
+    expect(invoice.taxable_amount).toBe(250);
+    expect(invoice.vat_amount).toBe(0);
+    expect(invoice.total_amount).toBe(250);
+  });
+
+  // Same bug, different trigger: plan.md requires reverse-charge invoices to
+  // show no VAT (the recipient accounts for it), regardless of vat_article --
+  // a normal Article 10 business issuing a reverse_charge-notation invoice
+  // must still get a VAT-free total_amount.
+  it("zeroes VAT on a reverse_charge invoice, even for a normal (Article 10) business", async () => {
+    const biz = await createTestBusiness(); // default Article 10
+    const { data: customer } = await biz.userClient
+      .from("customers")
+      .insert({ business_id: biz.business.id, name: "Reverse Charge Customer" })
+      .select()
+      .single();
+
+    const { data: invoice, error } = await biz.userClient.rpc("create_invoice", {
+      p_business_id: biz.business.id,
+      p_customer_id: customer!.id,
+      p_quote_id: null,
+      p_issue_date: new Date().toISOString().slice(0, 10),
+      p_supply_date: null,
+      p_notation: "reverse_charge",
+      p_items: [{ description: "Consulting", quantity: 10, unit_price: 25, vat_rate: 18 }],
+    });
+    expect(error).toBeNull();
+    expect(invoice.taxable_amount).toBe(250);
+    expect(invoice.vat_amount).toBe(0);
+    expect(invoice.total_amount).toBe(250);
+  });
+
+  // Control: a normal Article 10 business with notation 'none' must still
+  // charge VAT as normal -- confirms the fix didn't over-zero everything.
+  it("still charges VAT normally for a plain Article 10 invoice", async () => {
+    const biz = await createTestBusiness();
+    const { data: customer } = await biz.userClient
+      .from("customers")
+      .insert({ business_id: biz.business.id, name: "Normal Customer" })
+      .select()
+      .single();
+
+    const { data: invoice, error } = await biz.userClient.rpc("create_invoice", {
+      p_business_id: biz.business.id,
+      p_customer_id: customer!.id,
+      p_quote_id: null,
+      p_issue_date: new Date().toISOString().slice(0, 10),
+      p_supply_date: null,
+      p_notation: "none",
+      p_items: [{ description: "Consulting", quantity: 10, unit_price: 25, vat_rate: 18 }],
+    });
+    expect(error).toBeNull();
+    expect(invoice.taxable_amount).toBe(250);
+    expect(invoice.vat_amount).toBe(45);
+    expect(invoice.total_amount).toBe(295);
+  });
 });

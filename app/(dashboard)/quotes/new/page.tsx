@@ -1,5 +1,6 @@
 import { submitCreateQuote } from "@/backend/lib/actions/quotes";
 import { listCustomers } from "@/backend/lib/actions/customers";
+import { getCurrentBusiness } from "@/backend/lib/actions/business";
 import { QuoteItemsEditor } from "@/frontend/components/QuoteItemsEditor";
 
 export default async function NewQuotePage({
@@ -7,7 +8,7 @@ export default async function NewQuotePage({
 }: {
   searchParams?: { error?: string };
 }) {
-  const customers = await listCustomers();
+  const [customers, business] = await Promise.all([listCustomers(), getCurrentBusiness()]);
 
   return (
     <main className="max-w-2xl">
@@ -25,7 +26,7 @@ export default async function NewQuotePage({
           ))}
         </select>
         <textarea name="notes" placeholder="Notes" className="w-full rounded border px-3 py-2" />
-        <QuoteItemsEditor name="items" />
+        <QuoteItemsEditor name="items" vatArticle={business?.vat_article} />
         <button type="submit" className="rounded bg-black px-4 py-2 text-white">Save draft</button>
       </form>
     </main>

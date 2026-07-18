@@ -3,9 +3,23 @@ import { useState } from "react";
 
 type Item = { description: string; quantity: number; unit_price: number; vat_rate: number };
 
-export function QuoteItemsEditor({ name }: { name: string }) {
+// Article 11 (VAT-exempt) businesses can never legally charge VAT, so their
+// line items shouldn't default to (or even offer) a nonzero rate in the
+// first place -- calculateDocumentTotals/create_invoice both zero it out
+// server-side regardless, but leaving the UI free to suggest 18% invites the
+// exact "correct quote, VAT-inflated invoice under the hood" gap that
+// motivated create_invoice's own fix (see 0001_init.sql). Nicer UX than
+// silently correcting it downstream; not a substitute for the server-side
+// fix, since this component isn't the only writer of vat_rate.
+const RATE_OPTIONS = [18, 12, 7, 5, 0];
+
+export function QuoteItemsEditor({ name, vatArticle }: { name: string; vatArticle?: string | null }) {
+  const isExempt = vatArticle === "11";
+  const defaultRate = isExempt ? 0 : 18;
+  const rateOptions = isExempt ? [0] : RATE_OPTIONS;
+
   const [items, setItems] = useState<Item[]>([
-    { description: "", quantity: 1, unit_price: 0, vat_rate: 18 },
+    { description: "", quantity: 1, unit_price: 0, vat_rate: defaultRate },
   ]);
 
   function updateItem(index: number, field: keyof Item, value: string) {
@@ -19,7 +33,7 @@ export function QuoteItemsEditor({ name }: { name: string }) {
   }
 
   function addItem() {
-    setItems((prev) => [...prev, { description: "", quantity: 1, unit_price: 0, vat_rate: 18 }]);
+    setItems((prev) => [...prev, { description: "", quantity: 1, unit_price: 0, vat_rate: defaultRate }]);
   }
 
   function removeItem(index: number) {
@@ -58,9 +72,10 @@ export function QuoteItemsEditor({ name }: { name: string }) {
           <select
             value={item.vat_rate}
             onChange={(e) => updateItem(i, "vat_rate", e.target.value)}
-            className="w-24 rounded border px-2 py-1"
+            disabled={isExempt}
+            className="w-24 rounded border px-2 py-1 disabled:opacity-50"
           >
-            {[18, 12, 7, 5, 0].map((rate) => (
+            {rateOptions.map((rate) => (
               <option key={rate} value={rate}>{rate}%</option>
             ))}
           </select>

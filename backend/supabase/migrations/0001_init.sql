@@ -251,8 +251,15 @@ declare
   v_taxable numeric := 0;
   v_vat numeric := 0;
   v_item jsonb;
+  v_vat_article text;
+  v_zero_vat boolean;
+  v_effective_rate numeric;
 begin
-  if not exists (select 1 from businesses where id = p_business_id and owner_id = auth.uid()) then
+  -- Reuses this lookup (rather than a second query) to also capture
+  -- vat_article for the zero-VAT decision below.
+  select vat_article into v_vat_article
+    from businesses where id = p_business_id and owner_id = auth.uid();
+  if not found then
     raise exception 'business % not found or not owned by caller', p_business_id;
   end if;
 
@@ -280,9 +287,26 @@ begin
     raise exception 'business % not found or not owned by caller', p_business_id;
   end if;
 
+  -- Article 11 (VAT-exempt) businesses charge no VAT regardless of each
+  -- line's nominal vat_rate, and under reverse charge the recipient -- not
+  -- this business -- accounts for the VAT (plan.md: "no VAT shown"). This
+  -- mirrors calculateDocumentTotals's isExempt handling
+  -- (backend/lib/vat/calculate.ts), applied here too because
+  -- convertQuoteToInvoice passes each quote_item's raw, un-zeroed vat_rate
+  -- straight through as p_items -- without this, an Article 11 business's
+  -- correctly-zeroed *quote* would still convert into an invoice with a
+  -- VAT-inflated total_amount/vat_amount silently stored in the DB (the PDF
+  -- template papers over this for display purposes only; the stored row
+  -- itself was wrong). invoice_items below still stores each line's nominal
+  -- vat_rate as given -- matching quote_items' own convention of keeping the
+  -- nominal rate even when the aggregate is zeroed -- only the aggregate
+  -- vat_amount/total_amount actually charged are corrected here.
+  v_zero_vat := (v_vat_article = '11') or (p_notation = 'reverse_charge');
+
   for v_item in select * from jsonb_array_elements(p_items) loop
+    v_effective_rate := case when v_zero_vat then 0 else (v_item->>'vat_rate')::numeric end;
     v_taxable := v_taxable + (v_item->>'quantity')::numeric * (v_item->>'unit_price')::numeric;
-    v_vat := v_vat + (v_item->>'quantity')::numeric * (v_item->>'unit_price')::numeric * (v_item->>'vat_rate')::numeric / 100;
+    v_vat := v_vat + (v_item->>'quantity')::numeric * (v_item->>'unit_price')::numeric * v_effective_rate / 100;
   end loop;
 
   insert into invoices (business_id, customer_id, quote_id, sequence_number, status, issue_date, supply_date, taxable_amount, vat_amount, total_amount, notation)
