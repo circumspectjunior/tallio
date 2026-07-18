@@ -267,4 +267,51 @@ describe("sequential invoice numbering", () => {
     expect(invoice.vat_amount).toBe(45);
     expect(invoice.total_amount).toBe(295);
   });
+
+  // Final-review fix: create_invoice used to sum each line's taxable/VAT at
+  // full numeric precision and only round once, implicitly, on INSERT into
+  // the numeric(12,2) columns -- unlike calculateLineTotal/
+  // calculateDocumentTotals (backend/lib/vat/calculate.ts), which round each
+  // line to 2dp *before* summing. These three line items are chosen so the
+  // two methods disagree: each line's raw taxable (10.006) sits just above
+  // its own rounding midpoint (rounds up to 10.01), but the *sum* of the raw
+  // values (30.018) sits just below its rounding midpoint (rounds to 30.02,
+  // not 30.03). So "round once at the end" (the old, wrong behaviour) would
+  // have produced taxable_amount 30.02 / total_amount 35.42, while
+  // calculateDocumentTotals for the identical items (i.e. what the customer
+  // already saw on the quote) produces 30.03 / 35.43 -- a real €0.01
+  // divergence a customer could notice between quote and invoice. The fixed
+  // create_invoice must agree with calculateDocumentTotals, not the naive
+  // sum-then-round approach.
+  it("rounds each line's taxable/VAT to 2dp before summing, matching calculateDocumentTotals exactly", async () => {
+    const biz = await createTestBusiness();
+    const { data: customer } = await biz.userClient
+      .from("customers")
+      .insert({ business_id: biz.business.id, name: "Rounding Test Customer" })
+      .select()
+      .single();
+
+    const items = [
+      { description: "Line A", quantity: 1, unit_price: 10.006, vat_rate: 18 },
+      { description: "Line B", quantity: 1, unit_price: 10.006, vat_rate: 18 },
+      { description: "Line C", quantity: 1, unit_price: 10.006, vat_rate: 18 },
+    ];
+
+    const { data: invoice, error } = await biz.userClient.rpc("create_invoice", {
+      p_business_id: biz.business.id,
+      p_customer_id: customer!.id,
+      p_quote_id: null,
+      p_issue_date: new Date().toISOString().slice(0, 10),
+      p_supply_date: null,
+      p_notation: "none",
+      p_items: items,
+    });
+
+    expect(error).toBeNull();
+    // Matches calculateDocumentTotals(items, "10") for the same input --
+    // NOT the naive sum-then-round result of 30.02 / 5.40 / 35.42.
+    expect(invoice.taxable_amount).toBe(30.03);
+    expect(invoice.vat_amount).toBe(5.4);
+    expect(invoice.total_amount).toBe(35.43);
+  });
 });

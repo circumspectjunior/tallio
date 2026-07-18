@@ -254,6 +254,7 @@ declare
   v_vat_article text;
   v_zero_vat boolean;
   v_effective_rate numeric;
+  v_line_taxable numeric;
 begin
   -- Reuses this lookup (rather than a second query) to also capture
   -- vat_article for the zero-VAT decision below.
@@ -303,10 +304,23 @@ begin
   -- vat_amount/total_amount actually charged are corrected here.
   v_zero_vat := (v_vat_article = '11') or (p_notation = 'reverse_charge');
 
+  -- Each line's taxable/VAT is rounded to 2dp *before* being added to the
+  -- running total, mirroring calculateLineTotal's round2 semantics exactly
+  -- (backend/lib/vat/calculate.ts, used by quotes via calculateDocumentTotals):
+  -- taxable is rounded first, then VAT is computed from that *rounded*
+  -- taxable (not the raw quantity*unit_price) and rounded again. Previously
+  -- this summed at full numeric precision and only rounded once, implicitly,
+  -- on INSERT into the numeric(12,2) columns -- which can legitimately
+  -- disagree with the quote's already-rounded-per-line total by a cent (e.g.
+  -- three lines that individually round up/down differently than their
+  -- unrounded sum would). A customer who already received the quote total
+  -- via WhatsApp would then see a different total on the invoice for the
+  -- exact same line items.
   for v_item in select * from jsonb_array_elements(p_items) loop
     v_effective_rate := case when v_zero_vat then 0 else (v_item->>'vat_rate')::numeric end;
-    v_taxable := v_taxable + (v_item->>'quantity')::numeric * (v_item->>'unit_price')::numeric;
-    v_vat := v_vat + (v_item->>'quantity')::numeric * (v_item->>'unit_price')::numeric * v_effective_rate / 100;
+    v_line_taxable := round((v_item->>'quantity')::numeric * (v_item->>'unit_price')::numeric, 2);
+    v_taxable := v_taxable + v_line_taxable;
+    v_vat := v_vat + round(v_line_taxable * v_effective_rate / 100, 2);
   end loop;
 
   insert into invoices (business_id, customer_id, quote_id, sequence_number, status, issue_date, supply_date, taxable_amount, vat_amount, total_amount, notation)
