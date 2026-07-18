@@ -66,6 +66,16 @@ create table invoices (
 );
 create unique index invoices_business_sequence_idx on invoices(business_id, sequence_number);
 
+-- Prevents a quote from being converted into more than one invoice. Without
+-- this, calling create_invoice twice with the same p_quote_id (e.g. a
+-- double-click on "Convert to invoice", or revisiting /quotes/:id/convert
+-- after already converting -- nothing in create_invoice or the app-layer
+-- action currently blocks either) silently produces two invoices, each
+-- burning its own sequence_number, for what should be a single billing
+-- document. Partial (quote_id is not null) since most invoices aren't
+-- created from a quote at all and null must remain unrestricted.
+create unique index invoices_quote_id_idx on invoices(quote_id) where quote_id is not null;
+
 create table invoice_items (
   id uuid primary key default gen_random_uuid(),
   invoice_id uuid not null references invoices(id) on delete cascade,
