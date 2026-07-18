@@ -6,11 +6,20 @@ import { createClient } from "@/backend/lib/supabase/server";
 import { getCurrentBusiness } from "@/backend/lib/actions/business";
 import { calculateDocumentTotals } from "@/backend/lib/vat/calculate";
 
+// Must match the quote_items.vat_rate CHECK constraint in 0001_init.sql
+// (vat_rate in (18, 12, 7, 5, 0)) so an out-of-range value fails validation
+// here instead of passing zod, getting baked into calculateDocumentTotals,
+// and only then failing the DB insert -- which would otherwise leave a
+// committed quotes row with fabricated totals and zero items.
+const VAT_RATES = [18, 12, 7, 5, 0] as const;
+
 const itemSchema = z.object({
   description: z.string().min(1),
   quantity: z.coerce.number().positive(),
   unit_price: z.coerce.number().nonnegative(),
-  vat_rate: z.coerce.number(),
+  vat_rate: z.coerce.number().refine((v) => (VAT_RATES as readonly number[]).includes(v), {
+    message: "VAT rate must be one of 18, 12, 7, 5, or 0",
+  }),
 });
 
 export async function listQuotes() {
@@ -72,7 +81,14 @@ export async function createQuote(formData: FormData) {
       vat_rate: i.vat_rate,
     }))
   );
-  if (itemsError) return { error: itemsError.message };
+  if (itemsError) {
+    // Best-effort cleanup: don't leave an orphaned, zero-item quote row
+    // with fabricated totals behind just because the items insert failed
+    // (whatever the cause -- the vat_rate CHECK constraint being the
+    // reachable one now closed off above, but this covers any other).
+    await supabase.from("quotes").delete().eq("id", quote.id);
+    return { error: itemsError.message };
+  }
 
   revalidatePath("/quotes");
   redirect(`/quotes/${quote.id}`);
