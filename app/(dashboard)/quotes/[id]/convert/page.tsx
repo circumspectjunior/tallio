@@ -1,5 +1,6 @@
 import { getQuote } from "@/backend/lib/actions/quotes";
 import { submitConvertQuoteToInvoice } from "@/backend/lib/actions/invoices";
+import { isSimplifiedInvoiceEligible } from "@/backend/lib/vat/calculate";
 import { notFound } from "next/navigation";
 
 export default async function ConvertQuotePage({
@@ -15,6 +16,11 @@ export default async function ConvertQuotePage({
   if (!quote) notFound();
 
   const convert = submitConvertQuoteToInvoice.bind(null, id);
+  // Auto-suggested default for the checkbox below -- the same <€100-incl.-VAT
+  // rule create_invoice falls back to server-side when the checkbox value
+  // isn't explicitly overridden. The user can flip it either way before
+  // submitting; whatever it's set to at submit time is sent as-is.
+  const suggestSimplified = isSimplifiedInvoiceEligible(quote.total_incl_vat);
 
   return (
     <main className="max-w-md">
@@ -39,6 +45,10 @@ export default async function ConvertQuotePage({
           <option value="reverse_charge">Reverse charge</option>
           <option value="triangulation">Triangulation</option>
         </select>
+        <label className="flex items-center gap-2">
+          <input type="checkbox" name="is_simplified" defaultChecked={suggestSimplified} />
+          Simplified invoice (local transactions under €100 incl. VAT)
+        </label>
         <button type="submit" className="rounded bg-black px-4 py-2 text-white">
           Create invoice
         </button>

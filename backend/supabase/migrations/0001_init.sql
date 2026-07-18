@@ -62,6 +62,14 @@ create table invoices (
   vat_amount numeric(12,2) not null default 0,
   total_amount numeric(12,2) not null default 0,
   notation text not null default 'none' check (notation in ('none', 'cash_accounting', 'self_billing', 'reverse_charge', 'triangulation')),
+  -- plan.md: "For local transactions under €100 including VAT, a simplified
+  -- invoice format is allowed instead of a full tax invoice -- build a
+  -- toggle for this." Nullable-with-default rather than not-null: the
+  -- default is never actually relied on in practice (create_invoice always
+  -- writes an explicit, computed-or-overridden boolean -- see below), it
+  -- just avoids the column ever being unpopulated garbage if some future
+  -- path inserts without specifying it.
+  is_simplified boolean default false,
   created_at timestamptz not null default now()
 );
 create unique index invoices_business_sequence_idx on invoices(business_id, sequence_number);
@@ -188,7 +196,11 @@ create policy invoices_all on invoices for all
 -- foreign tenant's row, or its sequence_number/cached totals to anything,
 -- since invoices_all's WITH CHECK only re-validates business_id ownership.
 -- These columns are meant to be fixed at creation time by create_invoice();
--- status/notation/dates remain freely updatable directly.
+-- status/notation/dates remain freely updatable directly. is_simplified is
+-- included here deliberately (not left freely updatable like notation): a
+-- Tax Invoice shouldn't be able to retroactively become a Simplified one (or
+-- vice versa) after the fact, for the same "identity fixed at issuance"
+-- reasoning as sequence_number/amounts.
 create function invoices_prevent_identity_field_changes()
 returns trigger language plpgsql as $$
 begin
@@ -199,8 +211,9 @@ begin
     or new.taxable_amount is distinct from old.taxable_amount
     or new.vat_amount is distinct from old.vat_amount
     or new.total_amount is distinct from old.total_amount
+    or new.is_simplified is distinct from old.is_simplified
   then
-    raise exception 'invoices.business_id/customer_id/quote_id/sequence_number/amounts cannot be changed after creation; create a new invoice via create_invoice() instead';
+    raise exception 'invoices.business_id/customer_id/quote_id/sequence_number/amounts/is_simplified cannot be changed after creation; create a new invoice via create_invoice() instead';
   end if;
   return new;
 end;
@@ -239,7 +252,15 @@ create or replace function create_invoice(
   p_issue_date date,
   p_supply_date date,
   p_notation text,
-  p_items jsonb
+  p_items jsonb,
+  -- Final-review fix: plan.md's simplified-invoice toggle. Null means "not
+  -- specified by the caller" (e.g. an older caller, or a test that predates
+  -- this parameter) -- in that case, fall back to auto-computing the same
+  -- <€100-incl.-VAT rule isSimplifiedInvoiceEligible applies, below. When the
+  -- quote->invoice conversion UI's checkbox is used, it always passes an
+  -- explicit true/false (the user's overridden or accepted-default choice),
+  -- so the auto-compute fallback is effectively only a safety net.
+  p_is_simplified boolean default null
 ) returns invoices
 language plpgsql
 security definer
@@ -255,6 +276,7 @@ declare
   v_zero_vat boolean;
   v_effective_rate numeric;
   v_line_taxable numeric;
+  v_is_simplified boolean;
 begin
   -- Reuses this lookup (rather than a second query) to also capture
   -- vat_article for the zero-VAT decision below.
@@ -323,8 +345,16 @@ begin
     v_vat := v_vat + round(v_line_taxable * v_effective_rate / 100, 2);
   end loop;
 
-  insert into invoices (business_id, customer_id, quote_id, sequence_number, status, issue_date, supply_date, taxable_amount, vat_amount, total_amount, notation)
-  values (p_business_id, p_customer_id, p_quote_id, v_number, 'unpaid', p_issue_date, p_supply_date, v_taxable, v_vat, v_taxable + v_vat, p_notation)
+  -- Auto-suggested eligibility mirrors isSimplifiedInvoiceEligible
+  -- (backend/lib/vat/calculate.ts: totalInclVat < 100), evaluated against
+  -- the actual amount charged (v_taxable + v_vat, already zeroed above for
+  -- Article 11 / reverse charge) so it agrees with what the PDF displays as
+  -- the total. p_is_simplified (when not null) is the explicit override from
+  -- the conversion-page checkbox and always wins.
+  v_is_simplified := coalesce(p_is_simplified, (v_taxable + v_vat) < 100);
+
+  insert into invoices (business_id, customer_id, quote_id, sequence_number, status, issue_date, supply_date, taxable_amount, vat_amount, total_amount, notation, is_simplified)
+  values (p_business_id, p_customer_id, p_quote_id, v_number, 'unpaid', p_issue_date, p_supply_date, v_taxable, v_vat, v_taxable + v_vat, p_notation, v_is_simplified)
   returning * into v_invoice;
 
   -- Known gap (not closed here): invoice_items can still be inserted/
@@ -343,8 +373,8 @@ begin
 end;
 $$;
 
-revoke execute on function create_invoice(uuid, uuid, uuid, date, date, text, jsonb) from public;
-grant execute on function create_invoice(uuid, uuid, uuid, date, date, text, jsonb) to authenticated, service_role;
+revoke execute on function create_invoice(uuid, uuid, uuid, date, date, text, jsonb, boolean) from public;
+grant execute on function create_invoice(uuid, uuid, uuid, date, date, text, jsonb, boolean) to authenticated, service_role;
 
 -- Storage buckets for quote photos and generated PDFs
 insert into storage.buckets (id, name, public) values ('quote-photos', 'quote-photos', true)

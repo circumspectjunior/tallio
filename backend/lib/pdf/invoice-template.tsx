@@ -1,6 +1,5 @@
 import { Document, Page, Text, View } from "@react-pdf/renderer";
 import { styles } from "./document-styles";
-import { isSimplifiedInvoiceEligible } from "@/backend/lib/vat/calculate";
 
 type InvoicePdfProps = {
   business: { name: string; address: string; vat_number: string | null; vat_article: string };
@@ -8,6 +7,7 @@ type InvoicePdfProps = {
   invoice: {
     id: string; sequence_number: number; issue_date: string; supply_date: string | null;
     taxable_amount: number; vat_amount: number; total_amount: number; notation: string;
+    is_simplified: boolean | null;
   };
   items: { description: string; quantity: number; unit_price: number; vat_rate: number }[];
 };
@@ -45,7 +45,15 @@ export function InvoicePdf({ business, customer, invoice, items }: InvoicePdfPro
   // outside this task's file scope (invoice-template.tsx / route.tsx only)
   // and is flagged as a follow-up in the task report.
   const displayTotal = showVat ? invoice.total_amount : invoice.taxable_amount;
-  const simplified = isSimplifiedInvoiceEligible(displayTotal);
+  // Final-review fix: this used to recompute isSimplifiedInvoiceEligible at
+  // render time, which meant the business owner had no way to override the
+  // auto-detected format (and the PDF could disagree with whatever the user
+  // picked on the conversion page). is_simplified is now decided once, at
+  // invoice-creation time, by create_invoice (backend/supabase/migrations/
+  // 0001_init.sql) -- either the explicit checkbox value from the conversion
+  // form, or the same <€100 rule as a fallback -- and stored immutably on the
+  // invoice row, so the PDF just reflects that stored decision.
+  const simplified = invoice.is_simplified ?? false;
 
   return (
     <Document>

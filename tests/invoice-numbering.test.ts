@@ -314,4 +314,107 @@ describe("sequential invoice numbering", () => {
     expect(invoice.vat_amount).toBe(5.4);
     expect(invoice.total_amount).toBe(35.43);
   });
+
+  // Final-review fix: plan.md's simplified-invoice toggle. is_simplified used
+  // to only exist as a render-time computation (isSimplifiedInvoiceEligible)
+  // in the PDF template, with no way for the business owner to override it.
+  // create_invoice now accepts an explicit p_is_simplified and stores it.
+  describe("simplified-invoice toggle (is_simplified)", () => {
+    it("auto-computes is_simplified from the <€100-incl.-VAT rule when p_is_simplified is omitted", async () => {
+      const biz = await createTestBusiness();
+      const { data: customer } = await biz.userClient
+        .from("customers")
+        .insert({ business_id: biz.business.id, name: "Auto Simplified Customer" })
+        .select()
+        .single();
+
+      const { data: under100 } = await biz.userClient.rpc("create_invoice", {
+        p_business_id: biz.business.id,
+        p_customer_id: customer!.id,
+        p_quote_id: null,
+        p_issue_date: new Date().toISOString().slice(0, 10),
+        p_supply_date: null,
+        p_notation: "none",
+        p_items: [{ description: "Small job", quantity: 1, unit_price: 50, vat_rate: 18 }], // total 59
+      });
+      expect(under100.is_simplified).toBe(true);
+
+      const { data: over100 } = await biz.userClient.rpc("create_invoice", {
+        p_business_id: biz.business.id,
+        p_customer_id: customer!.id,
+        p_quote_id: null,
+        p_issue_date: new Date().toISOString().slice(0, 10),
+        p_supply_date: null,
+        p_notation: "none",
+        p_items: [{ description: "Big job", quantity: 1, unit_price: 200, vat_rate: 18 }], // total 236
+      });
+      expect(over100.is_simplified).toBe(false);
+    });
+
+    it("honours an explicit p_is_simplified override in both directions, regardless of total", async () => {
+      const biz = await createTestBusiness();
+      const { data: customer } = await biz.userClient
+        .from("customers")
+        .insert({ business_id: biz.business.id, name: "Override Customer" })
+        .select()
+        .single();
+
+      // Would auto-suggest simplified=false (total 236 >= 100), but the user
+      // explicitly forces it to true via the conversion-page checkbox.
+      const { data: forcedTrue } = await biz.userClient.rpc("create_invoice", {
+        p_business_id: biz.business.id,
+        p_customer_id: customer!.id,
+        p_quote_id: null,
+        p_issue_date: new Date().toISOString().slice(0, 10),
+        p_supply_date: null,
+        p_notation: "none",
+        p_items: [{ description: "Big job", quantity: 1, unit_price: 200, vat_rate: 18 }],
+        p_is_simplified: true,
+      });
+      expect(forcedTrue.is_simplified).toBe(true);
+
+      // Would auto-suggest simplified=true (total 59 < 100), but the user
+      // explicitly unchecks it -- a full Tax Invoice is still allowed under
+      // €100, it's just not required.
+      const { data: forcedFalse } = await biz.userClient.rpc("create_invoice", {
+        p_business_id: biz.business.id,
+        p_customer_id: customer!.id,
+        p_quote_id: null,
+        p_issue_date: new Date().toISOString().slice(0, 10),
+        p_supply_date: null,
+        p_notation: "none",
+        p_items: [{ description: "Small job", quantity: 1, unit_price: 50, vat_rate: 18 }],
+        p_is_simplified: false,
+      });
+      expect(forcedFalse.is_simplified).toBe(false);
+    });
+
+    it("blocks changing is_simplified after creation, like the other identity fields", async () => {
+      const biz = await createTestBusiness();
+      const { data: customer } = await biz.userClient
+        .from("customers")
+        .insert({ business_id: biz.business.id, name: "Immutable Customer" })
+        .select()
+        .single();
+
+      const { data: invoice } = await biz.userClient.rpc("create_invoice", {
+        p_business_id: biz.business.id,
+        p_customer_id: customer!.id,
+        p_quote_id: null,
+        p_issue_date: new Date().toISOString().slice(0, 10),
+        p_supply_date: null,
+        p_notation: "none",
+        p_items: [{ description: "Small job", quantity: 1, unit_price: 50, vat_rate: 18 }],
+        p_is_simplified: true,
+      });
+      expect(invoice.is_simplified).toBe(true);
+
+      const { error } = await biz.userClient
+        .from("invoices")
+        .update({ is_simplified: false })
+        .eq("id", invoice.id);
+      expect(error).not.toBeNull();
+      expect(error!.message).toMatch(/is_simplified cannot be changed/);
+    });
+  });
 });

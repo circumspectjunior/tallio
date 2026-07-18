@@ -22,6 +22,13 @@ export async function convertQuoteToInvoice(quoteId: string, formData: FormData)
 
   const notation = notationSchema.parse(formData.get("notation") ?? "none");
   const supplyDate = (formData.get("supply_date") as string) || null;
+  // Checkbox on the conversion form: present in the FormData (value "on")
+  // when checked, absent when unchecked. The form starts checked/unchecked
+  // according to isSimplifiedInvoiceEligible on the quote's own total (see
+  // the convert page), but the submitted value here is always the user's
+  // final choice, explicit either way -- so this always passes a concrete
+  // true/false to create_invoice, not null/undefined.
+  const isSimplified = formData.get("is_simplified") === "on";
 
   const { data: invoice, error } = await supabase.rpc("create_invoice", {
     p_business_id: business.id,
@@ -36,6 +43,7 @@ export async function convertQuoteToInvoice(quoteId: string, formData: FormData)
       unit_price: i.unit_price,
       vat_rate: i.vat_rate,
     })),
+    p_is_simplified: isSimplified,
   });
   if (error) return { error: mapCreateInvoiceError(error) };
 
