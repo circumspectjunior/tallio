@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/backend/lib/supabase/server";
 import { getCurrentBusiness } from "@/backend/lib/actions/business";
+import { mapCreateInvoiceError } from "@/backend/lib/actions/invoice-error-mapping";
 
 const notationSchema = z.enum(["none", "cash_accounting", "self_billing", "reverse_charge", "triangulation"]);
 
@@ -36,17 +37,7 @@ export async function convertQuoteToInvoice(quoteId: string, formData: FormData)
       vat_rate: i.vat_rate,
     })),
   });
-  if (error) {
-    // 23505 = unique_violation on invoices_quote_id_idx: this quote was
-    // already converted to an invoice (e.g. a double-click, or revisiting
-    // this page after already converting -- see the migration's comment on
-    // that index for why it exists).
-    const message =
-      error.code === "23505"
-        ? "This quote has already been converted to an invoice."
-        : error.message;
-    return { error: message };
-  }
+  if (error) return { error: mapCreateInvoiceError(error) };
 
   await supabase.from("quotes").update({ status: "accepted" }).eq("id", quoteId);
 
