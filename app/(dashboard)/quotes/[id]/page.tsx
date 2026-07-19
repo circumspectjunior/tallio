@@ -36,6 +36,18 @@ export default async function QuoteDetailPage({ params }: { params: Promise<{ id
       </table>
       <p className="mb-1 text-sm text-gray-600">Subtotal (excl. VAT): €{quote.total_excl_vat}</p>
       <p className="mb-4 font-semibold">Total incl. VAT: €{quote.total_incl_vat}</p>
+      {quote.photo_url && (
+        <div className="mb-4">
+          {/* eslint-disable-next-line @next/next/no-img-element -- external
+              Supabase Storage URL; see QuotePhotoUpload.tsx for why plain
+              img is used instead of next/image here. */}
+          <img
+            src={quote.photo_url}
+            alt="Quote photo"
+            className="max-h-64 rounded border object-contain"
+          />
+        </div>
+      )}
       <div className="flex gap-3">
         <a href={`/api/pdf/quote/${quote.id}`} target="_blank" className="rounded border px-4 py-2">
           Download PDF

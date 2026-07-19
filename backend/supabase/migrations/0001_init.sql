@@ -381,3 +381,25 @@ insert into storage.buckets (id, name, public) values ('quote-photos', 'quote-ph
   on conflict (id) do nothing;
 insert into storage.buckets (id, name, public) values ('documents', 'documents', true)
   on conflict (id) do nothing;
+
+-- quote-photos: the quote builder uploads photos client-side, directly from
+-- the browser Supabase client, rather than through a server action -- there's
+-- no other privileged write happening alongside it that would justify routing
+-- through the service-role client the way publishQuotePdf/publishInvoicePdf
+-- do (backend/lib/pdf/publish.ts) for the `documents` bucket. storage.objects
+-- has RLS enabled with no policies by default, so without this, that
+-- client-side upload fails outright with "new row violates row-level
+-- security policy" (verified locally against this exact bucket before adding
+-- the policy). Scoped to an auth.uid()-prefixed folder (path convention:
+-- <auth.uid()>/<filename>) rather than is_business_owner(business_id): at
+-- upload time the quote row doesn't exist yet (photos are attached before
+-- the quote is saved), so there's no business_id to check against yet.
+-- "One business per user" for this MVP (see plan.md) makes auth.uid()
+-- equivalent to business ownership in practice, while being enforceable
+-- without a round-trip to the businesses table. No select/read policy is
+-- needed: the bucket itself is public, so GET requests bypass storage RLS
+-- entirely. No update/delete policy: the quote builder only ever uploads a
+-- new photo, never edits or removes an existing one.
+create policy quote_photos_insert on storage.objects for insert
+  to authenticated
+  with check (bucket_id = 'quote-photos' and (storage.foldername(name))[1] = auth.uid()::text);

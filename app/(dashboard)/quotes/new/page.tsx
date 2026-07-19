@@ -2,6 +2,7 @@ import { submitCreateQuote } from "@/backend/lib/actions/quotes";
 import { listCustomers } from "@/backend/lib/actions/customers";
 import { getCurrentBusiness } from "@/backend/lib/actions/business";
 import { QuoteItemsEditor } from "@/frontend/components/QuoteItemsEditor";
+import { QuotePhotoUpload } from "@/frontend/components/QuotePhotoUpload";
 
 export default async function NewQuotePage({
   searchParams,
@@ -27,6 +28,7 @@ export default async function NewQuotePage({
         </select>
         <textarea name="notes" placeholder="Notes" className="w-full rounded border px-3 py-2" />
         <QuoteItemsEditor name="items" vatArticle={business?.vat_article} />
+        <QuotePhotoUpload name="photo_url" />
         <button type="submit" className="rounded bg-black px-4 py-2 text-white">Save draft</button>
       </form>
     </main>

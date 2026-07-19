@@ -53,6 +53,16 @@ export async function createQuote(formData: FormData) {
   const items = parsed.data;
   if (items.length === 0) return { error: "Add at least one line item" };
 
+  // plan.md build-order item 3: "attach a photo" -- optional. QuotePhotoUpload
+  // (frontend/components/QuotePhotoUpload.tsx) uploads the file client-side
+  // directly to the quote-photos bucket and only threads the resulting
+  // public URL through this hidden field; an empty string means no photo was
+  // attached, which is the normal/default case.
+  const photoUrlRaw = (formData.get("photo_url") as string) ?? "";
+  const photoUrlParsed = z.string().url().optional().or(z.literal("")).safeParse(photoUrlRaw);
+  if (!photoUrlParsed.success) return { error: "Invalid photo URL" };
+  const photoUrl = photoUrlParsed.data || null;
+
   const totals = calculateDocumentTotals(
     items.map((i) => ({ quantity: i.quantity, unitPrice: i.unit_price, vatRate: i.vat_rate })),
     business.vat_article
@@ -65,6 +75,7 @@ export async function createQuote(formData: FormData) {
       business_id: business.id,
       customer_id: customerId,
       notes,
+      photo_url: photoUrl,
       total_excl_vat: totals.taxable,
       total_incl_vat: totals.total,
     })

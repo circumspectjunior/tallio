@@ -114,6 +114,43 @@ describe("row-level security", () => {
     expect(invoice.total_amount).toBe(59);
   });
 
+  // Final-review fix: plan.md build-order item 3 ("attach a photo") is
+  // implemented as a client-side upload straight from the browser to the
+  // public quote-photos bucket (frontend/components/QuotePhotoUpload.tsx),
+  // rather than through a server action -- so storage.objects (which has RLS
+  // enabled with no policies by default) needed its own explicit policy
+  // (quote_photos_insert, 0001_init.sql) or every such upload would fail
+  // outright with "new row violates row-level security policy" (confirmed
+  // locally before adding the policy). Scoped to an auth.uid()-prefixed
+  // folder rather than business ownership, since the quote row doesn't exist
+  // yet at upload time.
+  describe("quote-photos storage bucket", () => {
+    it("allows an authenticated user to upload into their own auth.uid()-prefixed folder", async () => {
+      const biz = await createTestBusiness();
+      const path = `${biz.userId}/${crypto.randomUUID()}.jpg`;
+
+      const { error } = await biz.userClient.storage
+        .from("quote-photos")
+        .upload(path, Buffer.from("fake-image-bytes"), { contentType: "image/jpeg" });
+
+      expect(error).toBeNull();
+    });
+
+    it("blocks uploading into another user's folder", async () => {
+      const bizA = await createTestBusiness();
+      const bizB = await createTestBusiness();
+
+      // bizB tries to write into bizA's auth.uid() folder.
+      const path = `${bizA.userId}/${crypto.randomUUID()}.jpg`;
+
+      const { error } = await bizB.userClient.storage
+        .from("quote-photos")
+        .upload(path, Buffer.from("fake-image-bytes"), { contentType: "image/jpeg" });
+
+      expect(error).not.toBeNull();
+    });
+  });
+
   it("create_invoice RPC rejects a customer_id that belongs to another business", async () => {
     const bizA = await createTestBusiness();
     const bizB = await createTestBusiness();
