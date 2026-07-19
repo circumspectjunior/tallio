@@ -174,4 +174,199 @@ describe("row-level security", () => {
 
     expect(error).not.toBeNull();
   });
+
+  // Final-review fix: rls.test.ts only ever exercised customers directly
+  // (plus invoices/quotes indirectly through their own cross-tenant-reference
+  // guards above) -- quote_items, invoice_items, and payments had no direct
+  // RLS coverage of their own. All three share the same "join up to
+  // business_id via a parent row" policy shape (quote_items_all/
+  // invoice_items_all/payments_all in 0001_init.sql), so these mirror the
+  // customers tests' read/write boundary shape for each.
+  describe("quote_items", () => {
+    it("prevents one business from reading another business's quote_items", async () => {
+      const bizA = await createTestBusiness();
+      const bizB = await createTestBusiness();
+
+      const { data: customerA } = await bizA.userClient
+        .from("customers")
+        .insert({ business_id: bizA.business.id, name: "A's Customer" })
+        .select()
+        .single();
+      const { data: quoteA } = await bizA.userClient
+        .from("quotes")
+        .insert({ business_id: bizA.business.id, customer_id: customerA!.id })
+        .select()
+        .single();
+      const { data: itemA, error: insertError } = await bizA.userClient
+        .from("quote_items")
+        .insert({ quote_id: quoteA!.id, description: "A's line item", quantity: 1, unit_price: 100, vat_rate: 18 })
+        .select()
+        .single();
+      expect(insertError).toBeNull();
+
+      const { data: leaked, error: selectError } = await bizB.userClient
+        .from("quote_items")
+        .select("*")
+        .eq("id", itemA!.id);
+
+      expect(selectError).toBeNull();
+      expect(leaked).toEqual([]);
+    });
+
+    it("prevents inserting a quote_item under another business's quote", async () => {
+      const bizA = await createTestBusiness();
+      const bizB = await createTestBusiness();
+
+      const { data: customerA } = await bizA.userClient
+        .from("customers")
+        .insert({ business_id: bizA.business.id, name: "A's Customer" })
+        .select()
+        .single();
+      const { data: quoteA } = await bizA.userClient
+        .from("quotes")
+        .insert({ business_id: bizA.business.id, customer_id: customerA!.id })
+        .select()
+        .single();
+
+      // bizB has no ownership claim on quoteA at all -- quote_items_all's
+      // is_business_owner((select business_id from quotes where id = quote_id))
+      // has to resolve against quoteA's real owner (bizA), not bizB, so this
+      // must be rejected regardless of what bizB puts in the row otherwise.
+      const { error } = await bizB.userClient
+        .from("quote_items")
+        .insert({ quote_id: quoteA!.id, description: "Hostile insert", quantity: 1, unit_price: 1, vat_rate: 18 });
+
+      expect(error).not.toBeNull();
+    });
+  });
+
+  describe("invoice_items", () => {
+    it("prevents one business from reading another business's invoice_items", async () => {
+      const bizA = await createTestBusiness();
+      const bizB = await createTestBusiness();
+
+      const { data: customerA } = await bizA.userClient
+        .from("customers")
+        .insert({ business_id: bizA.business.id, name: "A's Customer" })
+        .select()
+        .single();
+      const { data: invoiceA } = await bizA.userClient.rpc("create_invoice", {
+        p_business_id: bizA.business.id,
+        p_customer_id: customerA!.id,
+        p_quote_id: null,
+        p_issue_date: new Date().toISOString().slice(0, 10),
+        p_supply_date: null,
+        p_notation: "none",
+        p_items: [{ description: "A's invoice line", quantity: 1, unit_price: 100, vat_rate: 18 }],
+      });
+
+      const { data: itemsA, error: itemsAError } = await bizA.userClient
+        .from("invoice_items")
+        .select("*")
+        .eq("invoice_id", invoiceA.id);
+      expect(itemsAError).toBeNull();
+      expect(itemsA).toHaveLength(1);
+
+      const { data: leaked, error: selectError } = await bizB.userClient
+        .from("invoice_items")
+        .select("*")
+        .eq("id", itemsA![0].id);
+
+      expect(selectError).toBeNull();
+      expect(leaked).toEqual([]);
+    });
+
+    it("prevents inserting an invoice_item under another business's invoice", async () => {
+      const bizA = await createTestBusiness();
+      const bizB = await createTestBusiness();
+
+      const { data: customerA } = await bizA.userClient
+        .from("customers")
+        .insert({ business_id: bizA.business.id, name: "A's Customer" })
+        .select()
+        .single();
+      const { data: invoiceA } = await bizA.userClient.rpc("create_invoice", {
+        p_business_id: bizA.business.id,
+        p_customer_id: customerA!.id,
+        p_quote_id: null,
+        p_issue_date: new Date().toISOString().slice(0, 10),
+        p_supply_date: null,
+        p_notation: "none",
+        p_items: [{ description: "A's invoice line", quantity: 1, unit_price: 100, vat_rate: 18 }],
+      });
+
+      const { error } = await bizB.userClient
+        .from("invoice_items")
+        .insert({ invoice_id: invoiceA.id, description: "Hostile insert", quantity: 1, unit_price: 1, vat_rate: 18 });
+
+      expect(error).not.toBeNull();
+    });
+  });
+
+  describe("payments", () => {
+    it("prevents one business from reading another business's payments", async () => {
+      const bizA = await createTestBusiness();
+      const bizB = await createTestBusiness();
+
+      const { data: customerA } = await bizA.userClient
+        .from("customers")
+        .insert({ business_id: bizA.business.id, name: "A's Customer" })
+        .select()
+        .single();
+      const { data: invoiceA } = await bizA.userClient.rpc("create_invoice", {
+        p_business_id: bizA.business.id,
+        p_customer_id: customerA!.id,
+        p_quote_id: null,
+        p_issue_date: new Date().toISOString().slice(0, 10),
+        p_supply_date: null,
+        p_notation: "none",
+        p_items: [{ description: "A's invoice line", quantity: 1, unit_price: 100, vat_rate: 18 }],
+      });
+      const { data: paymentA, error: insertError } = await bizA.userClient
+        .from("payments")
+        .insert({ invoice_id: invoiceA.id, amount: 118, method: "cash", paid_date: new Date().toISOString().slice(0, 10) })
+        .select()
+        .single();
+      expect(insertError).toBeNull();
+
+      const { data: leaked, error: selectError } = await bizB.userClient
+        .from("payments")
+        .select("*")
+        .eq("id", paymentA!.id);
+
+      expect(selectError).toBeNull();
+      expect(leaked).toEqual([]);
+    });
+
+    it("prevents business B from inserting a payment against business A's invoice", async () => {
+      const bizA = await createTestBusiness();
+      const bizB = await createTestBusiness();
+
+      const { data: customerA } = await bizA.userClient
+        .from("customers")
+        .insert({ business_id: bizA.business.id, name: "A's Customer" })
+        .select()
+        .single();
+      const { data: invoiceA } = await bizA.userClient.rpc("create_invoice", {
+        p_business_id: bizA.business.id,
+        p_customer_id: customerA!.id,
+        p_quote_id: null,
+        p_issue_date: new Date().toISOString().slice(0, 10),
+        p_supply_date: null,
+        p_notation: "none",
+        p_items: [{ description: "A's invoice line", quantity: 1, unit_price: 100, vat_rate: 18 }],
+      });
+
+      // bizB tries to record a payment against bizA's invoice -- e.g. to
+      // force it into "paid" status (recordPayment marks an invoice paid
+      // once total payments reach total_amount). payments_all's
+      // is_business_owner((select business_id from invoices where id =
+      // invoice_id)) has to resolve against invoiceA's real owner (bizA).
+      const { error } = await bizB.userClient
+        .from("payments")
+        .insert({ invoice_id: invoiceA.id, amount: 118, method: "cash", paid_date: new Date().toISOString().slice(0, 10) });
+
+      expect(error).not.toBeNull();
+    });
+  });
 });
