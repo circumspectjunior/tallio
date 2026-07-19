@@ -44,10 +44,19 @@ export async function createBusinessProfile(formData: FormData) {
 
 // <form action={...}> requires a (formData) => void | Promise<void> handler,
 // but createBusinessProfile returns { error } on the non-redirecting
-// (validation/insert-failure) path so callers can inspect it. This wrapper
-// adapts it to the form-action shape without changing that return contract.
+// (validation/insert-failure) path so callers can inspect it. This top-level
+// wrapper adapts it to the form-action shape and surfaces failures by
+// redirecting back to the form with an ?error= message -- matching every
+// other submitX wrapper in the codebase (submitCreateCustomer,
+// submitCreateQuote, submitConvertQuoteToInvoice). Final-review fix: this
+// used to just `await createBusinessProfile(formData)` and discard the
+// result, so a validation or insert failure here silently did nothing --
+// no redirect, no error shown, the page just sat there with no feedback.
 export async function submitBusinessProfile(formData: FormData): Promise<void> {
-  await createBusinessProfile(formData);
+  const result = await createBusinessProfile(formData);
+  if (result?.error) {
+    redirect(`/onboarding?error=${encodeURIComponent(result.error)}`);
+  }
 }
 
 export async function getCurrentBusiness() {

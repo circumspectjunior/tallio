@@ -1,9 +1,18 @@
 import { submitBusinessProfile } from "@/backend/lib/actions/business";
 
-export default function OnboardingPage() {
+export default function OnboardingPage({
+  searchParams,
+}: {
+  searchParams?: { error?: string };
+}) {
   return (
     <main className="mx-auto mt-24 max-w-md">
       <h1 className="mb-6 text-2xl font-semibold">Set up your business</h1>
+      {searchParams?.error && (
+        <p className="mb-4 rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700">
+          {searchParams.error}
+        </p>
+      )}
       <form action={submitBusinessProfile} className="space-y-4">
         <input name="name" required placeholder="Business name" className="w-full rounded border px-3 py-2" />
         <select name="vat_article" required className="w-full rounded border px-3 py-2">
